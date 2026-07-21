@@ -2,18 +2,18 @@
 Bi-LSTM Feature Extractor - Enhanced architecture for 70-75% accuracy.
 
 Architecture (from research guide):
-- Input: 60 candles x ~22 features
+- Input: 60 candles × ~22 features
 - BatchNorm1d on input features
 - Bi-LSTM Layer 1: 128 hidden units, dropout=0.2
 - Bi-LSTM Layer 2: 64 hidden units, dropout=0.2
-- MultiheadAttention (128 dim, 4 heads) <- +2-4% accuracy
+- MultiheadAttention (128 dim, 4 heads) ← +2-4% accuracy
 - LayerNorm(128)
-- Dense head: 128 -> 64 -> 32 -> output (64-dim state)
-- Classifier: output -> 32 -> 1 (Sigmoid) for pre-training
+- Dense head: 128 → 64 → 32 → output (64-dim state)
+- Classifier: output → 32 → 1 (Sigmoid) for pre-training
 
 Pre-training:
 - Task: Predict next candle direction (up/down)
-- Loss: Focal Loss (gamma=2) for class imbalance
+- Loss: Focal Loss (γ=2) for class imbalance
 - After training, freeze weights and use as feature extractor for PPO
 """
 import torch
@@ -23,7 +23,7 @@ import torch.optim as optim
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
 import pandas as pd
-from sklearn.metrics import average_precision_score, confusion_matrix
+from sklearn.metrics import average_precision_score, confusion_matrix, precision_recall_curve
 from pathlib import Path
 from tqdm import tqdm
 import sys
@@ -44,14 +44,14 @@ class FocalLoss(nn.Module):
     From "Focal Loss for Dense Object Detection" (Lin et al., 2017).
     Down-weights easy examples and focuses training on hard misclassified ones.
     
-    With gamma=2: well-classified examples (pt>0.6) get 4x less weight.
+    With γ=2: well-classified examples (pt>0.6) get 4x less weight.
     """
     
     def __init__(self, gamma: float = 2.0, alpha: float = 0.25):
         """
         Args:
             gamma: Focusing parameter. Higher = more focus on hard examples.
-                   gamma=0 is equivalent to BCE. gamma=2 is recommended default.
+                   γ=0 is equivalent to BCE. γ=2 is recommended default.
             alpha: Balancing factor for positive class (1-alpha for negative).
         """
         super().__init__()
@@ -76,7 +76,7 @@ class FocalLoss(nn.Module):
         # Class-balancing weight
         alpha_t = torch.where(target == 1, self.alpha, 1 - self.alpha)
         
-        # Focal modulating factor: (1 - pt)^gamma
+        # Focal modulating factor: (1 - pt)^γ
         focal_weight = alpha_t * (1 - pt) ** self.gamma
         
         return (focal_weight * bce).mean()
@@ -111,7 +111,7 @@ class BiLSTMFeatureExtractor(nn.Module):
     Enhanced Bi-directional LSTM with self-attention for market state extraction.
     
     Architecture follows research guide recommendations:
-    - 2-layer Bi-LSTM with decreasing width (128->64)
+    - 2-layer Bi-LSTM with decreasing width (128→64)
     - Multi-head self-attention after LSTM
     - BatchNorm at input, LayerNorm after attention
     - Deeper dense head with dropout
@@ -146,7 +146,7 @@ class BiLSTMFeatureExtractor(nn.Module):
         self.use_attention = use_attention
         
         # ====================================================================
-        # Input normalization -- stabilizes training across different features
+        # Input normalization — stabilizes training across different features
         # ====================================================================
         self.batch_norm = nn.BatchNorm1d(input_size)
         
@@ -180,7 +180,7 @@ class BiLSTMFeatureExtractor(nn.Module):
         attn_dim = hidden_size_l2 * 2
         
         # ====================================================================
-        # Self-Attention -- captures which timesteps matter most (+2-4% acc)
+        # Self-Attention — captures which timesteps matter most (+2-4% acc)
         # ====================================================================
         # Temporal attention pooling (replaces last-timestep-only)
         self.temporal_pool = TemporalAttentionPool(attn_dim)
@@ -231,7 +231,7 @@ class BiLSTMFeatureExtractor(nn.Module):
         # ====================================================================
         # BatchNorm: normalize across features for each sample
         # BatchNorm1d expects (batch, features) or (batch, features, length)
-        # We have (batch, seq_len, features) -> permute to (batch, features, seq_len)
+        # We have (batch, seq_len, features) → permute to (batch, features, seq_len)
         # ====================================================================
         x = x.permute(0, 2, 1)  # (batch, features, seq_len)
         x = self.batch_norm(x)
@@ -349,6 +349,57 @@ def create_sequences(
     return features, targets
 
 
+def find_precision_threshold(
+    model: BiLSTMFeatureExtractor,
+    val_loader: DataLoader,
+    precision_floor: float = 0.70,
+    device: str = DEVICE
+) -> tuple:
+    """
+    Sweep thresholds on the validation set to find the lowest one that
+    achieves *at least* ``precision_floor`` precision on the positive class.
+
+    Returns:
+        (threshold, precision_at_threshold, recall_at_threshold)
+    """
+    model.eval()
+    all_probs, all_labels = [], []
+    with torch.no_grad():
+        for x, y in val_loader:
+            x = x.to(device)
+            pred = model(x, return_state=False).squeeze().cpu().numpy()
+            all_probs.extend(pred)
+            all_labels.extend(y.numpy())
+
+    all_probs = np.array(all_probs, dtype=np.float32)
+    all_labels = np.array(all_labels, dtype=np.float32)
+
+    precision, recall, thresholds = precision_recall_curve(all_labels, all_probs)
+
+    # precision array is len(thresholds)+1; trim last element
+    prec_at_thr = precision[:-1]
+    rec_at_thr  = recall[:-1]
+
+    # Find thresholds where precision >= floor
+    valid = prec_at_thr >= precision_floor
+    if valid.any():
+        # Pick the *lowest* threshold meeting the floor (maximises recall)
+        best_idx = np.where(valid)[0][0]
+        return (
+            float(thresholds[best_idx]),
+            float(prec_at_thr[best_idx]),
+            float(rec_at_thr[best_idx]),
+        )
+    else:
+        # No threshold achieves the target — return the one with highest precision
+        best_idx = int(np.argmax(prec_at_thr))
+        return (
+            float(thresholds[best_idx]),
+            float(prec_at_thr[best_idx]),
+            float(rec_at_thr[best_idx]),
+        )
+
+
 def train_bilstm(
     model: BiLSTMFeatureExtractor,
     train_loader: DataLoader,
@@ -361,14 +412,16 @@ def train_bilstm(
     focal_gamma: float = FOCAL_LOSS_GAMMA,
     label_smoothing: float = 0.05,
     use_mixup: bool = True,
-    mixup_alpha: float = 0.2
+    mixup_alpha: float = 0.2,
+    weight_scale: float = 1.0,
+    precision_floor: float = 0.70
 ) -> dict:
     """
     Pre-train Bi-LSTM on direction prediction task.
     
-    v3 defaults: BCE loss (not Focal -- classes are balanced), label smoothing
-    (epsilon=0.05 to soften ambiguous near-zero-return samples), and Mixup
-    augmentation (alpha=0.2 to increase effective dataset size).
+    v3 defaults: BCE loss (not Focal — classes are balanced), label smoothing
+    (ε=0.05 to soften ambiguous near-zero-return samples), and Mixup
+    augmentation (α=0.2 to increase effective dataset size).
     
     Args:
         model: BiLSTM model
@@ -397,9 +450,14 @@ def train_bilstm(
     else:
         criterion = None  # will use BCE with optional class weights
     
+    # Apply weight_scale to positive class weight if provided
     use_weighting = (not use_focal_loss) and (class_weights is not None)
     if use_weighting:
-        cw = class_weights.to(DEVICE)
+        cw = class_weights.clone()
+        if weight_scale != 1.0:
+            cw[1] = cw[1] * weight_scale
+            print(f"Scaled positive class weight by {weight_scale:.2f}")
+        cw = cw.to(DEVICE)
         print(f"Using class-weighted BCE: {cw.cpu().numpy()}")
     
     print(f"Label smoothing: epsilon={label_smoothing}")
@@ -551,7 +609,7 @@ def train_bilstm(
         if avg_val_loss < best_val_loss:
             best_val_loss = avg_val_loss
             patience_counter = 0
-            # Save best model
+            # Save best model (threshold calibrated after training)
             save_model(model, 'bilstm_best.pt')
         else:
             patience_counter += 1
@@ -560,11 +618,38 @@ def train_bilstm(
                 break
     
     print(f"\n[BEST] Best validation accuracy: {best_val_acc:.4f}")
+
+    # ================================================================
+    # POST-TRAINING: Precision-floor threshold calibration
+    # ================================================================
+    print("\n" + "="*60)
+    print("THRESHOLD CALIBRATION (Precision Floor)")
+    print("="*60)
+
+    threshold, cal_precision, cal_recall = find_precision_threshold(
+        model, val_loader, precision_floor=precision_floor, device=DEVICE
+    )
+    print(f"  Target precision floor : {precision_floor:.2f}")
+    print(f"  Calibrated threshold   : {threshold:.4f}")
+    print(f"  Precision at threshold : {cal_precision:.4f}")
+    print(f"  Recall at threshold    : {cal_recall:.4f}")
+
+    met_floor = cal_precision >= precision_floor
+    print(f"  Floor met?             : {'✅ YES' if met_floor else '⚠️  NO — using best available'}")
+
+    # Re-save best model WITH calibrated threshold
+    save_model(model, 'bilstm_best.pt', threshold=threshold)
+    print(f"  Saved bilstm_best.pt with threshold={threshold:.4f}")
+
+    history['calibrated_threshold'] = threshold
+    history['calibrated_precision'] = cal_precision
+    history['calibrated_recall'] = cal_recall
     return history
 
 
-def save_model(model: BiLSTMFeatureExtractor, filename: str = 'bilstm.pt'):
-    """Save model weights with architecture metadata."""
+def save_model(model: BiLSTMFeatureExtractor, filename: str = 'bilstm.pt',
+               threshold: float = 0.5):
+    """Save model weights with architecture metadata and calibrated threshold."""
     filepath = MODELS_DIR / filename
     torch.save({
         'model_state_dict': model.state_dict(),
@@ -574,18 +659,25 @@ def save_model(model: BiLSTMFeatureExtractor, filename: str = 'bilstm.pt'):
         'num_layers': model.num_layers,
         'output_size': model.fc[-1].out_features,
         'use_attention': model.use_attention,
-        'arch_version': 'v2_attention'  # Flag for new architecture
+        'arch_version': 'v2_attention',
+        'decision_threshold': threshold,  # Calibrated precision-floor threshold
     }, filepath)
-    print(f"Model saved to {filepath}")
+    print(f"Model saved to {filepath} (threshold={threshold:.4f})")
 
 
-def load_model(filename: str = 'bilstm_best.pt') -> BiLSTMFeatureExtractor:
-    """Load model from weights file, supporting both v1 and v2 architectures."""
+def load_model(filename: str = 'bilstm_best.pt') -> tuple:
+    """Load model from weights file, supporting both v1 and v2 architectures.
+
+    Returns:
+        (model, threshold) — threshold is the calibrated decision threshold
+        stored at save time (defaults to 0.5 for legacy checkpoints).
+    """
     filepath = MODELS_DIR / filename
     checkpoint = torch.load(filepath, map_location=DEVICE)
     
     # Detect architecture version
     arch_version = checkpoint.get('arch_version', 'v1')
+    threshold = checkpoint.get('decision_threshold', 0.5)
     
     if arch_version == 'v2_attention':
         model = BiLSTMFeatureExtractor(
@@ -597,8 +689,8 @@ def load_model(filename: str = 'bilstm_best.pt') -> BiLSTMFeatureExtractor:
             use_attention=checkpoint.get('use_attention', True)
         )
     else:
-        # Legacy v1 model -- create with backward-compatible settings
-        print("[WARN]  Loading legacy v1 model -- consider retraining with v2 architecture")
+        # Legacy v1 model — create with backward-compatible settings
+        print("⚠️  Loading legacy v1 model — consider retraining with v2 architecture")
         model = BiLSTMFeatureExtractor(
             input_size=checkpoint['input_size'],
             hidden_size=checkpoint['hidden_size'],
@@ -611,8 +703,8 @@ def load_model(filename: str = 'bilstm_best.pt') -> BiLSTMFeatureExtractor:
     model.to(DEVICE)
     model.eval()
     
-    print(f"Model loaded from {filepath} (arch: {arch_version})")
-    return model
+    print(f"Model loaded from {filepath} (arch: {arch_version}, threshold: {threshold:.4f})")
+    return model, threshold
 
 
 def freeze_model(model: BiLSTMFeatureExtractor):
@@ -625,7 +717,7 @@ def freeze_model(model: BiLSTMFeatureExtractor):
 
 def mixup_data(x: torch.Tensor, y: torch.Tensor, alpha: float = 0.2):
     """
-    Apply Mixup augmentation -- interpolates between random pairs of
+    Apply Mixup augmentation — interpolates between random pairs of
     training samples to create synthetic data points.
     
     This acts as a strong regularizer and improves generalization,

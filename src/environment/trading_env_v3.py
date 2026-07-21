@@ -1,25 +1,25 @@
 """
-trading_env_v3.py -- PPO environment built on the +7.96% ROI strategy findings.
+trading_env_v3.py — PPO environment built on the +7.96% ROI strategy findings.
 
-What changed from v2 -> v3:
------------------------------------------------------------------
-CHANGE 1 > Observation now 76-dim (was 70)
+What changed from v2 → v3:
+─────────────────────────────────────────────────────────────────
+CHANGE 1 ► Observation now 76-dim (was 70)
   Added 6 strategy features directly to PPO observation:
   [price_above_200, ema8_21_cross, price_above_ema21, adx_norm, rsi_norm, bb_pct_norm]
   The PPO can now SEE the regime filter and entry signal explicitly.
 
-CHANGE 2 > Regime penalty in reward
-  When long AND price_above_200 = 0 -> extra -0.005/step
+CHANGE 2 ► Regime penalty in reward
+  When long AND price_above_200 = 0 → extra -0.005/step
   This directly teaches the PPO the #1 rule from optimized_trend.py:
   "never go long in a bear market"
 
-CHANGE 3 > Trailing stop signal in reward
-  When long AND price_above_ema21 = 0 -> extra -0.003/step
+CHANGE 3 ► Trailing stop signal in reward
+  When long AND price_above_ema21 = 0 → extra -0.003/step
   This teaches the PPO to exit when price drops below EMA21
   (the exact exit rule that kept max drawdown at 5.96%)
 
-CHANGE 4 > Entry quality bonus
-  When ema8_21_cross=1 AND price_above_200=1 AND agent goes long -> +0.003
+CHANGE 4 ► Entry quality bonus
+  When ema8_21_cross=1 AND price_above_200=1 AND agent goes long → +0.003
   Rewards the PPO for entering on the exact setup that produced +7.96%
 
 Place at: src/environment/trading_env_v3.py
@@ -52,9 +52,9 @@ class CryptoTradingEnvV3(gym.Env):
         2 = Go Short  (enter/hold short)
 
     Reward:
-        Trade close:   log(new_balance / old_balance) x scale
-                       losses: 1.5x multiplier (asymmetric -- teaches caution)
-        Holding:       0.05 x delta(unrealized_pnl)  [dense signal]
+        Trade close:   log(new_balance / old_balance) × scale
+                       losses: 1.5× multiplier (asymmetric — teaches caution)
+        Holding:       0.05 × Δ(unrealized_pnl)  [dense signal]
         Flat:         -0.0001/step               [anti-lazy penalty]
         + Regime penalty:    -0.005/step when long in bear market
         + Trailing penalty:  -0.003/step when long but price < EMA21
@@ -119,6 +119,11 @@ class CryptoTradingEnvV3(gym.Env):
             else:
                 self._strat_arrays[col] = np.zeros(len(self.df), dtype=np.float32)
 
+        # Fixed-strategy reward arrays (new — from corrected strategy files)
+        for col in ['ema8_34_crossdown', 'macd_hist_cross_neg', 'price_above_ema55']:
+            self._strat_arrays[col] = self.df[col].values.astype(np.float32) \
+                if col in self.df.columns else np.zeros(len(self.df), dtype=np.float32)
+
         self.action_space = spaces.Discrete(3)
 
         market_dim = STATE_DIM if self.use_lstm else len(feature_cols)
@@ -155,10 +160,10 @@ class CryptoTradingEnvV3(gym.Env):
         reward  = 0.0
         target  = {0: 0, 1: 1, 2: -1}[action]
 
-        # -- Anti-overtrading: enforce cooldown after trade close ----------
+        # ── Anti-overtrading: enforce cooldown after trade close ──────────
         in_cooldown = self.current_step < self.cooldown_until
         if in_cooldown and self.position == 0 and target != 0:
-            # Agent wants to open during cooldown -> force flat
+            # Agent wants to open during cooldown → force flat
             target = 0
 
         if target == self.position:
@@ -196,24 +201,30 @@ class CryptoTradingEnvV3(gym.Env):
 
         return obs, float(reward), terminated, truncated, info
 
-    # -- Reward helpers --------------------------------------------------------
+    # ── Reward helpers ────────────────────────────────────────────────────────
 
     def _open_reward(self, price: float, direction: int) -> float:
-        """Bonus for entering on the exact +7.96% setup."""
+        """Bonus for entering on the exact +7.96% setup, plus fixed-strategy filters."""
         if direction != 1:
             return 0.0
         i = self.current_step
+        # Original perfect entry: EMA8×21 cross + macro bull
         perfect_entry = (
             self.price_above_200[i] == 1 and
             self.ema8_21_cross[i] == 1
         )
+        # BB-RSI fix bonus: intermediate trend (EMA55) also confirmed
+        ema55_confirmed = self._strat_arrays.get('price_above_ema55', None)
+        if ema55_confirmed is not None and ema55_confirmed[i] == 1 and perfect_entry:
+            return self.ENTRY_BONUS * 1.5   # extra reward when all 3 filters agree
         return self.ENTRY_BONUS if perfect_entry else 0.0
 
     def _regime_reward(self) -> float:
         """
         Penalty for being long in a bear market (price < EMA200)
         or when price has fallen below EMA21 (trailing stop breach).
-        These are the two exit rules from optimized_trend.py.
+        ADDED: MIC fix — penalise holding through a crossdown or MACD flip event.
+        ADDED: MACD-ADX fix — reward exiting before DI- overtakes DI+.
         """
         if self.position != 1:
             return 0.0
@@ -223,6 +234,17 @@ class CryptoTradingEnvV3(gym.Env):
             reward += self.REGIME_PENALTY
         if self.price_above_ema21[i] == 0:
             reward += self.TRAILING_PENALTY
+
+        # MIC fix: penalise holding through EMA crossdown event (1→0 transition)
+        crossdown = self._strat_arrays.get('ema8_34_crossdown', None)
+        if crossdown is not None and crossdown[i] == 1:
+            reward += -0.008   # crossdown fired — should have exited
+
+        # MIC fix: penalise holding through MACD histogram flip to negative
+        macd_flip = self._strat_arrays.get('macd_hist_cross_neg', None)
+        if macd_flip is not None and macd_flip[i] == 1:
+            reward += -0.006   # MACD crossed zero down — momentum gone
+
         return reward
 
     def _open_position(self, price: float, direction: int):
@@ -244,7 +266,7 @@ class CryptoTradingEnvV3(gym.Env):
         reward       = self.PROFIT_SCALE * log_return if log_return >= 0 \
                        else self.LOSS_SCALE * log_return
 
-        # -- Anti-overtrading: churn penalty for short-lived trades --------
+        # ── Anti-overtrading: churn penalty for short-lived trades ────────
         hold_duration = self.current_step - self.entry_step
         if hold_duration < self.MIN_HOLD_STEPS and reason != 'stop_loss':
             reward += self.CHURN_PENALTY  # penalize quick flips
@@ -258,7 +280,7 @@ class CryptoTradingEnvV3(gym.Env):
         self.position        = 0
         self.entry_price     = 0.0
         self.prev_unrealized = 0.0
-        # Start cooldown -- agent must stay flat for COOLDOWN_STEPS
+        # Start cooldown — agent must stay flat for COOLDOWN_STEPS
         self.cooldown_until  = self.current_step + self.COOLDOWN_STEPS
         return reward
 
@@ -282,7 +304,7 @@ class CryptoTradingEnvV3(gym.Env):
             return self._close_position(price, reason='stop_loss')
         return 0.0
 
-    # -- Observation -----------------------------------------------------------
+    # ── Observation ───────────────────────────────────────────────────────────
 
     def _get_market_state(self) -> np.ndarray:
         if self.use_lstm:

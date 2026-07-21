@@ -46,12 +46,14 @@ def generate_report(results: dict, strategy_name: str, symbol: str,
     # ── P&L Summary ───────────────────────────────────────────────────
     sub("PROFIT & LOSS SUMMARY")
     ret = metrics.get('total_return_pct', 0)
-    ic  = 10000  # Assume $10k
+    eq_curve = results.get('equity_curve', [])
+    ic = eq_curve[0] if eq_curve else 10000
+    final_cap = results.get('final_capital', metrics.get('final_capital', ic))
     row("Initial Capital", f"${ic:,.0f}")
-    row("Final Capital",   f"${metrics.get('final_capital', 0):,.0f}")
+    row("Final Capital",   f"${final_cap:,.0f}")
     row("Total Return",    f"{ret:+.2f}%", highlight=ret > 0)
     row("Total Fees Paid", f"${metrics.get('total_fees', 0):,.2f}")
-    row("Net P&L",         f"${metrics.get('final_capital', ic) - ic:+,.2f}", highlight=True)
+    row("Net P&L",         f"${final_cap - ic:+,.2f}", highlight=True)
 
     # ── Risk Metrics ──────────────────────────────────────────────────
     sub("RISK METRICS")

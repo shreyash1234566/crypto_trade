@@ -4,37 +4,37 @@
   Strategy : MACD_ADX_Trend
   Symbol   : BTC/USDT
   Timeframe: 1h
-  Period   : 2025-05-27 → 2026-05-19
-  Generated: 2026-05-19 23:23:34
+  Period   : 2026-06-18 → 2026-07-18
+  Generated: 2026-07-18 12:34:27
 ========================================================================
 
 ── PROFIT & LOSS SUMMARY ───────────────────────────────────────────────
     Initial Capital                     $10,000
-    Final Capital                       $8,195
-    Total Return                        -18.05%
-    Total Fees Paid                     $556.64
-  ★ Net P&L                             $-1,804.99
+    Final Capital                       $10,000
+    Total Return                        +0.00%
+    Total Fees Paid                     $0.00
+  ★ Net P&L                             $+0.00
 
 ── RISK METRICS ────────────────────────────────────────────────────────
-    Sharpe Ratio                        -3.884  ❌ Negative
-    Calmar Ratio                        -0.941
-    Profit Factor                       0.365   ❌ < 1
-    Max Drawdown                        19.18%  ⚠️  < 25%
-    Expectancy                          $-20.13 per trade
+    Sharpe Ratio                        0.000  ❌ Negative
+    Calmar Ratio                        0.000
+    Profit Factor                       0.000   ❌ < 1
+    Max Drawdown                        0.00%  ✅ < 15%
+    Expectancy                          $0.00 per trade
 
 ── TRADE STATISTICS ────────────────────────────────────────────────────
-    Total Trades                        62
-    Win Rate                            27.4%  ⚠️ 
-    Avg Win                             $42.18
-    Avg Loss                            $43.67
-    Win/Loss Ratio                      0.966
-    Avg Trade %                         -0.4386%
-    Avg Duration                        8.3 hours
+    Total Trades                        0
+    Win Rate                            0.0%  ⚠️ 
+    Avg Win                             $0.00
+    Avg Loss                            $0.00
+    Win/Loss Ratio                      0.000
+    Avg Trade %                         +0.0000%
+    Avg Duration                        0.0 hours
 
 ── EXIT ANALYSIS ───────────────────────────────────────────────────────
-    Take-Profit Exits                   9 (15%)
-    Stop-Loss Exits                     25 (40%)
-    Signal Exits                        28 (45%)
+    Take-Profit Exits                   0 (0%)
+    Stop-Loss Exits                     0 (0%)
+    Signal Exits                        0 (0%)
 
 ── OVERALL ASSESSMENT ──────────────────────────────────────────────────
   ❌ Win rate < 50%

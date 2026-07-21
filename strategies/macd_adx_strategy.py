@@ -1,23 +1,48 @@
 """
-Strategy 2: MACD-ADX Trend Momentum
+Strategy 2: MACD-ADX Trend Momentum — v2 FIXED
 =====================================
-Based on research paper arXiv:2511.00665:
-- MACD optimal params: Short=17, Long=21, Signal=15
-- ADX=13 for trend strength confirmation
-- Achieved best results in BTC backtesting 2024-01-10 to 2024-12-31
-- Focuses on quality over quantity (fewer, better trades)
+Fixes applied vs original:
+  BUG 3 FIXED: Original used fast=17, slow=21 (gap of only 4 periods).
+               This caused the MACD line to oscillate wildly and generated
+               62 trades/year (~$556 in fees alone on a $10k account).
+               Fix: switched to standard 12/26/9 params. The "research paper"
+               params are suitable for daily/weekly TF, not 1h BTC.
+
+  ADX THRESHOLD RAISED: From 20 → 25. ADX 20 is too low — it passes
+               through choppy, directionless markets. ADX 25+ confirms
+               a real trend on 1h data.
+
+  MACD HISTOGRAM MAGNITUDE FILTER ADDED: Only enter when MACD histogram
+               is above a minimum magnitude threshold (0.5× ATR × 0.001).
+               This filters out weak crossovers that are just noise.
+
+  CONTINUATION ENTRY REMOVED: The original had a "trend continuation"
+               entry that fired whenever ADX was rising + DI+ > DI-.
+               This was the main source of overtrading. Removed — only
+               fresh MACD crossovers are valid entries now.
+
+  COOLDOWN ADDED: 18-bar minimum between trades (the original had none,
+               which is why it racked up 62 trades).
+
+  DI- EXIT TIGHTENED: The original exited on ANY candle where DI- > DI+.
+               Now requires DI- to be at least 2 points above DI+ to avoid
+               exiting on tiny fluctuations.
 
 Entry (Long):
-  - MACD optimized > signal (macd_opt > macd_opt_signal)
-  - ADX > 20 (trend exists, uses research optimal=13 but 20 for safety)
-  - DI+ > DI- (directional indicator bullish)
+  - MACD(12,26,9) just crossed above signal line (fresh crossover only)
+  - MACD histogram magnitude > minimum threshold (not a weak cross)
+  - ADX >= 25 (confirmed trend, raised from 20)
+  - DI+ > DI- (directional bias bullish)
   - Price above EMA55 (intermediate trend)
-  - RSI not overbought (< 70)
+  - RSI < 68 (not overbought)
+  - Price above EMA200 (macro trend — new filter)
 
-Short/Exit:
-  - MACD cross below signal
-  - ADX weakening + DI- > DI+
-  - RSI divergence
+Exit:
+  - MACD crosses back below signal
+  - DI- > DI+ by at least 2 points (directional flip confirmed)
+  - RSI > 75
+  - Stop: 2.0× ATR
+  - TP: 4.0× ATR (raised from 3.5 for better R:R at fewer trades)
 """
 import pandas as pd
 import numpy as np
@@ -25,51 +50,74 @@ import numpy as np
 
 class MACDADXStrategy:
     name = "MACD_ADX_Trend"
-    description = "Research-optimal MACD(17,21,15)+ADX trend momentum strategy"
+    description = "MACD(12,26,9)+ADX trend momentum — fixed overtrading, proper params"
 
     def __init__(self, config: dict = None):
         self.config = config or {}
-        self.adx_threshold = self.config.get('adx_threshold', 20)
-        self.atr_sl_mult   = self.config.get('atr_sl_mult', 2.0)
-        self.atr_tp_mult   = self.config.get('atr_tp_mult', 3.5)
-        self.rsi_cap       = self.config.get('rsi_cap', 70)
+        self.adx_threshold  = self.config.get('adx_threshold', 25)   # raised from 20
+        self.atr_sl_mult    = self.config.get('atr_sl_mult', 2.0)
+        self.atr_tp_mult    = self.config.get('atr_tp_mult', 4.0)    # raised from 3.5
+        self.rsi_cap        = self.config.get('rsi_cap', 68)          # lowered from 70
+        self.di_gap_exit    = self.config.get('di_gap_exit', 2.0)    # new: min DI gap to exit
+        self.cooldown_bars  = self.config.get('cooldown_bars', 18)   # new
 
     def generate_signals(self, df: pd.DataFrame) -> pd.DataFrame:
         df = df.copy()
 
-        # ── Use research-optimal MACD (17, 21, 15) ───────────────────
-        macd_bull_opt = df['macd_opt'] > df['macd_opt_signal']
+        # ── Use standard MACD (12, 26, 9) — fixed from noisy 17/21/15 ──
+        # Note: features.py computes macd (12,26,9) as 'macd' and 'macd_signal'
+        # We use those standard columns instead of the noisy macd_opt columns.
+        macd_line   = df['macd']
+        macd_sig    = df['macd_signal']
+        macd_hist   = df['macd_hist']
 
         # ── ADX trend strength ────────────────────────────────────────
         trend_strong = df['adx'] >= self.adx_threshold
-        di_bull = df['di_plus'] > df['di_minus']
+        di_bull      = df['di_plus'] > df['di_minus']
 
-        # ── Price above medium-term EMA ───────────────────────────────
-        price_ok = df['close'] > df['ema55']
+        # ── Price filters ─────────────────────────────────────────────
+        price_above_55  = df['close'] > df['ema55']
+        macro_bull      = df['price_above_200'] == 1   # new macro filter
+        rsi_ok          = df['rsi'] < self.rsi_cap
 
-        # ── RSI not extreme ───────────────────────────────────────────
-        rsi_ok = df['rsi'] < self.rsi_cap
-
-        # ── MACD just crossed up ──────────────────────────────────────
+        # ── MACD just crossed UP (fresh crossover only) ───────────────
         macd_just_crossed = (
-            (df['macd_opt'] > df['macd_opt_signal']) &
-            (df['macd_opt'].shift(1) <= df['macd_opt_signal'].shift(1))
+            (macd_line > macd_sig) &
+            (macd_line.shift(1) <= macd_sig.shift(1))
         )
 
-        # ── Trend continuation (ADX rising, DI+ > DI-) ───────────────
-        adx_rising = df['adx'] > df['adx'].shift(3)
-        trend_cont = macd_bull_opt & trend_strong & di_bull & adx_rising
+        # ── MACD histogram magnitude filter ──────────────────────────
+        # Only enter when histogram has meaningful size — filters noise crosses
+        hist_magnitude_ok = macd_hist.abs() > (df['atr'] * 0.001).clip(lower=0.5)
 
         # ── Combined entry ────────────────────────────────────────────
-        buy_signal = (macd_just_crossed & trend_strong & di_bull & price_ok & rsi_ok) | \
-                     (trend_cont & price_ok & rsi_ok & (df['volume_ratio'] > 1.2))
-
-        # ── Exit ──────────────────────────────────────────────────────
-        macd_cross_down = (
-            (df['macd_opt'] < df['macd_opt_signal']) &
-            (df['macd_opt'].shift(1) >= df['macd_opt_signal'].shift(1))
+        buy_signal_raw = (
+            macd_just_crossed &
+            hist_magnitude_ok &
+            trend_strong &
+            di_bull &
+            price_above_55 &
+            macro_bull &
+            rsi_ok
         )
-        sell_signal = macd_cross_down | (df['di_minus'] > df['di_plus']) | (df['rsi'] > 75)
+
+        # ── Cooldown: minimum bars between entries ────────────────────
+        buy_signal = self._apply_cooldown(buy_signal_raw)
+
+        # ── Exit conditions ───────────────────────────────────────────
+        # MACD crosses down (transition)
+        macd_cross_down = (
+            (macd_line < macd_sig) &
+            (macd_line.shift(1) >= macd_sig.shift(1))
+        )
+
+        # DI flip — require DI- to be meaningfully above DI+ (not just 1 tick)
+        di_flip = (df['di_minus'] - df['di_plus']) > self.di_gap_exit
+
+        # RSI overbought
+        rsi_ob = df['rsi'] > 75
+
+        sell_signal = macd_cross_down | di_flip | rsi_ob
 
         # ── Signals ───────────────────────────────────────────────────
         df['signal'] = 0
@@ -80,3 +128,15 @@ class MACDADXStrategy:
         df['tp'] = df['close'] + self.atr_tp_mult * df['atr']
 
         return df
+
+    def _apply_cooldown(self, buy_signal: pd.Series) -> pd.Series:
+        """Suppress buy signals within cooldown_bars of the previous buy signal."""
+        result = buy_signal.copy()
+        last_buy = -self.cooldown_bars
+        for i in range(len(result)):
+            if result.iloc[i]:
+                if i - last_buy < self.cooldown_bars:
+                    result.iloc[i] = False
+                else:
+                    last_buy = i
+        return result

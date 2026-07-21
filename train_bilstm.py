@@ -1,13 +1,13 @@
 """
-train_bilstm.py -- Train the PyTorch BiLSTM with strategy-aware target.
+train_bilstm.py — Train the PyTorch BiLSTM with strategy-aware target.
 
 What makes this different from train_bilstm_refined.py:
-  1. PyTorch (not TensorFlow) -- produces bilstm_best.pt for Phase 4
-  2. 30 rich features (not 5 raw OHLCV) -- BiLSTM sees RSI, MACD, EMA crosses
+  1. PyTorch (not TensorFlow) — produces bilstm_best.pt for Phase 4
+  2. 30 rich features (not 5 raw OHLCV) — BiLSTM sees RSI, MACD, EMA crosses
   3. Strategy-aware target: predict WHEN the +7.96% entry setup fires
      target = 1 when (EMA8 crosses EMA21) AND (price > EMA200)
      This teaches the BiLSTM to recognize high-quality entry conditions
-     Not lookahead bias -- uses only current candle data
+     Not lookahead bias — uses only current candle data
 
 Run: python train_bilstm.py
 Output: models_saved/bilstm_best.pt
@@ -21,9 +21,11 @@ from pathlib import Path
 import argparse
 
 def parse_args():
-    parser = argparse.ArgumentParser(description="Train BiLSTM with optional positive class weight scaling.")
+    parser = argparse.ArgumentParser(description="Train BiLSTM with precision-floor calibration and weight scaling.")
     parser.add_argument("--weight-scale", type=float, default=1.0,
                         help="Scale factor for the positive class weight (default 1.0). Use <1.0 to reduce bias toward positives.")
+    parser.add_argument("--precision-floor", type=float, default=0.70,
+                        help="Target minimum precision for threshold calibration (default 0.70).")
     return parser.parse_args()
 
 args = parse_args()
@@ -57,7 +59,7 @@ TRAIN_FRAC = 0.80
 
 
 print("\n" + "="*55)
-print("  STEP 1 -- Load data")
+print("  STEP 1 — Load data")
 print("="*55)
 assert DATA_PATH.exists(), f"ERROR: {DATA_PATH} not found"
 raw = pd.read_csv(DATA_PATH)
@@ -65,17 +67,17 @@ print(f"  {len(raw):,} rows  (~{len(raw)//24} days)")
 
 
 print("\n" + "="*55)
-print("  STEP 2 -- Build 30 strategy features (no pandas_ta)")
+print("  STEP 2 — Build 30 strategy features (no pandas_ta)")
 print("="*55)
 df = build_features(raw)
 feat_cols = [c for c in BILSTM_FEATURES if c in df.columns]
 print(f"  Using {len(feat_cols)} features")
 print(f"  Target: strategy entry signal")
-print(f"  Positive rate: {df['target'].mean():.2%}  (entries are rare -- correct)")
+print(f"  Positive rate: {df['target'].mean():.2%}  (entries are rare — correct)")
 
 
 print("\n" + "="*55)
-print("  STEP 3 -- Train/val split")
+print("  STEP 3 — Train/val split")
 print("="*55)
 n      = len(df)
 split  = int(n * TRAIN_FRAC)
@@ -98,7 +100,7 @@ print(f"  Train batches: {len(train_loader)}   Val batches: {len(val_loader)}")
 
 
 print("\n" + "="*55)
-print("  STEP 4 -- Build BiLSTM model")
+print("  STEP 4 — Build BiLSTM model")
 print("="*55)
 model    = BiLSTMFeatureExtractor(input_size=len(feat_cols), use_attention=True, dropout=0.35)
 n_params = sum(p.numel() for p in model.parameters())
@@ -115,7 +117,7 @@ print(f"  State shape: {s.shape}  Pred shape: {p.shape}  [OK]")
 
 
 print("\n" + "="*55)
-print("  STEP 5 -- Class weights (rare entry = imbalanced classes)")
+print("  STEP 5 — Class weights (rare entry = imbalanced classes)")
 print("="*55)
 # Strategy entries are rare (~2-5% of candles)
 # Weight the positive class heavily so BiLSTM learns to find entries
@@ -130,7 +132,7 @@ print(f"  Entry rate: {pos_rate:.2%}  Weight pos: {w_pos:.2f} (scaled by {args.w
 
 
 print("\n" + "="*55)
-print(f"  STEP 6 -- Train (max {EPOCHS} epochs, patience={PATIENCE})")
+print(f"  STEP 6 — Train (max {EPOCHS} epochs, patience={PATIENCE})")
 print("="*55)
 MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -147,17 +149,32 @@ history = train_bilstm(
     label_smoothing= 0.0,
     use_mixup      = False,
     mixup_alpha    = 0.2,
+    weight_scale   = args.weight_scale,
+    precision_floor= args.precision_floor,
 )
 
 print("\n" + "="*55)
-print("  STEP 7 -- Verify saved file")
+print("  STEP 7 — Verify saved file")
 print("="*55)
 best_pt = MODELS_DIR / 'bilstm_best.pt'
 assert best_pt.exists(), f"ERROR: {best_pt} not created"
 import os
 print(f"  ✓ models_saved/bilstm_best.pt  ({os.path.getsize(best_pt)//1024} KB)")
 print(f"  Best val accuracy: {max(history['val_acc']):.4f}")
+
+# Show calibration results
+if 'calibrated_threshold' in history:
+    print(f"\n" + "="*55)
+    print(f"  CALIBRATION RESULTS")
+    print(f"="*55)
+    print(f"  Decision threshold : {history['calibrated_threshold']:.4f}")
+    print(f"  Precision          : {history['calibrated_precision']:.4f}")
+    print(f"  Recall             : {history['calibrated_recall']:.4f}")
+    print(f"  Precision floor    : {args.precision_floor:.2f}")
+    met = history['calibrated_precision'] >= args.precision_floor
+    print(f"  Floor met?         : {'✅ YES' if met else '⚠️  NO'}")
+
 print(f"\n  Done. Now run: python train_v2.py")
 print(f"\nTo reduce bias toward positive class (fewer false positives), try:")
-print(f"  --weight-scale 0.5   # Halve positive class weight")
-print(f"  --weight-scale 0.25  # Quarter positive class weight")
+print(f"  --weight-scale 0.5   --precision-floor 0.70")
+print(f"  --weight-scale 0.25  --precision-floor 0.80")

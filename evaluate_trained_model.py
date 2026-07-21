@@ -48,10 +48,10 @@ print("\n" + "="*60)
 print("  STEP 3 - Load frozen BiLSTM")
 print("="*60)
 try:
-    bilstm = load_bilstm('bilstm_best.pt')
+    bilstm, decision_threshold = load_bilstm('bilstm_best.pt')
     freeze_model(bilstm)
     use_lstm = True
-    print("  BiLSTM loaded and frozen [OK]")
+    print(f"  BiLSTM loaded and frozen [OK] (threshold={decision_threshold:.4f})")
 except FileNotFoundError:
     print("  WARNING: bilstm_best.pt not found.")
     bilstm = None

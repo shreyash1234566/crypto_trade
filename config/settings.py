@@ -41,43 +41,38 @@ LOOKBACK_DAYS = 365        # 1 year of historical data (doubled for better gener
 # =============================================================================
 # Bi-LSTM (Enhanced architecture v2)
 SEQUENCE_LENGTH = 60       # 60 candles lookback (15 hours for 15-min)
-LSTM_HIDDEN_SIZE = 128     # Hidden units -- Bi-LSTM layer 1
-LSTM_HIDDEN_SIZE_L2 = 64   # Hidden units -- Bi-LSTM layer 2 (decreasing width)
+LSTM_HIDDEN_SIZE = 128     # Hidden units — Bi-LSTM layer 1
+LSTM_HIDDEN_SIZE_L2 = 64   # Hidden units — Bi-LSTM layer 2 (decreasing width)
 LSTM_NUM_LAYERS = 2        # Number of Bi-LSTM layers
 STATE_DIM = 64             # Output state vector dimension
 ATTENTION_HEADS = 4        # Multi-head attention heads (+2-4% accuracy)
 FOCAL_LOSS_GAMMA = 2.0     # Focal Loss gamma (handles class imbalance)
 
 # =============================================================================
-# PPO HYPERPARAMETERS (Optimized by Optuna)
+# PPO HYPERPARAMETERS — v2 correct values (ppo_agent_v2.py)
+# NOTE: The old Optuna values below were from a FAILED search (best_value=-0.0403)
+#       and have been replaced. See ppo_agent_v2.py for full reasoning.
 # =============================================================================
-PPO_LEARNING_RATE = 0.000044
-PPO_N_STEPS = 4096
-PPO_BATCH_SIZE = 128
-PPO_N_EPOCHS = 3
-PPO_GAMMA = 0.979575
-PPO_GAE_LAMBDA = 0.9452
-PPO_CLIP_RANGE = 0.1154
-PPO_ENT_COEF = 0.027865
-PPO_VF_COEF = 0.6633
-PPO_MAX_GRAD_NORM = 0.4677
-PPO_LSTM_HIDDEN_SIZE = 256
-PPO_NET_ARCH = "large"
-PPO_ACTIVATION_FN = "relu"
-PPO_ORTHO_INIT = False
+PPO_LEARNING_RATE       = 3e-4    # Standard Adam start; decays linearly to 1e-5
+PPO_LEARNING_RATE_END   = 1e-5    # Linear decay target
+PPO_N_STEPS             = 2048    # Rollout length (was 4096 — too stale)
+PPO_BATCH_SIZE          = 64      # Mini-batch (was 128 — too large for 17k dataset)
+PPO_N_EPOCHS            = 10      # Gradient passes per rollout (was 3 — threw away 90% of grads)
+PPO_GAMMA               = 0.99    # Discount factor (was 0.9795 — close but sub-optimal)
+PPO_GAE_LAMBDA          = 0.95    # Standard GAE
+PPO_CLIP_RANGE          = 0.2     # Standard PPO clip (was 0.1154 — too tight)
+PPO_ENT_COEF            = 0.01    # Entropy bonus start
+PPO_VF_COEF             = 0.5     # Value function weight (standard)
+PPO_MAX_GRAD_NORM       = 0.5     # Gradient clipping
+PPO_NET_ARCH            = "pi=[128,64,32],vf=[128,64,32]"
+PPO_ACTIVATION_FN       = "tanh"  # Tanh — better than ReLU for bounded policy logits
+PPO_ORTHO_INIT          = True    # Orthogonal init — prevents vanishing gradients
 
-# LSTM Policy specific
-PPO_N_LSTM_LAYERS = 1      # Single layer LSTM in policy
-
-# Learning rate schedule: linear decay from initial to 0
-# This helps early exploration while stabilizing later
-PPO_LR_SCHEDULE = "linear"  # Options: "constant", "linear"
-
-# Entropy schedule: start high, decay to encourage exploration early
-# Your logs show entropy collapsed too fast -> use higher initial + slower decay
-PPO_ENT_COEF_INITIAL = 0.02  # Start with more exploration
-PPO_ENT_COEF_FINAL = 0.001   # End with some exploration
-PPO_USE_ENT_SCHEDULE = True  # Enable entropy schedule
+# Entropy schedule: anneal from 0.02 → 0.002 over training
+PPO_ENT_COEF_INITIAL    = 0.02
+PPO_ENT_COEF_FINAL      = 0.002
+PPO_USE_ENT_SCHEDULE    = True
+PPO_LR_SCHEDULE         = "linear"
 
 # =============================================================================
 # VALIDATION PARAMETERS (Purged Walk-Forward)
@@ -149,3 +144,7 @@ DEVICE_LSTM = "cuda" if torch.cuda.is_available() else "cpu"
 # PPO now prefers GPU when available for faster policy updates
 DEVICE_PPO = "cuda" if torch.cuda.is_available() else "cpu"
 print(f"Using device - LSTM: {DEVICE_LSTM}, PPO: {DEVICE_PPO}")
+
+# Legacy compat � required by ppo_agent.py (v1)
+PPO_LSTM_HIDDEN_SIZE = 256
+PPO_N_LSTM_LAYERS = 1
