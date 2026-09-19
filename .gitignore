@@ -74,10 +74,12 @@ venv.bak/
 data/raw/*.parquet
 data/processed/*.parquet
 
-# Model files (large)
-models_saved/*.pt
-models_saved/*.zip
+# Model files (large checkpoints ignored, main models tracked)
+models_saved/checkpoint_*.zip
 models_saved/tensorboard/
+!models_saved/ppo_v3_trained.zip
+!models_saved/ppo_best_950k.zip
+
 
 # Logs
 logs/*.csv
